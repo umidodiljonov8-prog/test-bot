@@ -7,8 +7,8 @@ import telebot
 from telebot import types
 from flask import Flask
 
-BOT_TOKEN = "9259867587:AAGs3G85M11IGQD99cuHro66IWrtvhMORNY"
-GROQ_API_KEY = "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"
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9259867587:AAGs3G85M11IGQD99cuHro66IWrtvhMORNY")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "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")
 
 bot = telebot.TeleBot(BOT_TOKEN)
 
@@ -23,11 +23,44 @@ FANLAR = [
     "Ingliz tili", "Informatika"
 ]
 
+
 def fanlar_klaviaturasi():
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     tugmalar = [types.KeyboardButton(fan) for fan in FANLAR]
     markup.add(*tugmalar)
     return markup
+
+
+def json_ajratish(matn: str):
+    if not matn:
+        return None
+
+    # Avval ```json ... ``` ichini tekshiramiz
+    kod_blok = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", matn, re.DOTALL | re.IGNORECASE)
+    nomzodlar = []
+    if kod_blok:
+        nomzodlar.append(kod_blok.group(1))
+
+    # Keyin matndagi barcha {...} qismlarni topamiz
+    for match in re.finditer(r"\{[^{}]*(?:\{[^{}]*\[[^\]]*\][^{}]*\})*[^{}]*\}", matn, re.DOTALL):
+        nomzodlar.append(match.group(0))
+
+    # Oxirgi chora sifatida birinchi '{' dan oxirgi '}' gacha
+    boshi = matn.find("{")
+    oxiri = matn.rfind("}")
+    if boshi != -1 and oxiri != -1 and oxiri > boshi:
+        nomzodlar.append(matn[boshi:oxiri + 1])
+
+    for raw in nomzodlar:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("savollar"), list):
+                return data
+        except json.JSONDecodeError:
+            continue
+
+    return None
+
 
 @bot.message_handler(commands=["start"])
 def start(message):
@@ -38,11 +71,12 @@ def start(message):
         reply_markup=fanlar_klaviaturasi()
     )
 
+
 @bot.message_handler(func=lambda message: message.text in FANLAR)
 def generate_test(message):
     user_id = message.chat.id
     fan = message.text.strip()
-    
+
     bot.send_message(user_id, f"⏳ {fan} fanidan 10 ta viktorina savoli tayyorlanmoqda, biroz kuting...")
 
     if user_id not in berilgan_savollar:
@@ -55,78 +89,108 @@ def generate_test(message):
     if oldingi:
         taqiq_matni = "Quyidagi savollarni takrorlama:\n" + "\n".join(oldingi)
 
-    baza = "https://api." + "groq.com"
-    yul = "/openai/v1/" + "chat/completions"
-    url = baza + yul
+    url = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
 
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
-    
+
     prompt = (
         f"{fan} fanidan o'zbek tilida 10 ta qisqa va aniq test savoli tuz. "
         "Javobni FAQAT quyidagi JSON ko'rinishida yoz (boshqa izoh yozma):\n"
         '{"savollar": [{"savol": "Savol?", "variantlar": ["A", "B", "C", "D"], "togri_index": 0}]}\n'
-        "Savol 200 belgidan, variantlar 80 belgidan oshmasin. togri_index 0 dan 3 gacha son bo'lsin.\n"
+        "Savol 200 belgidan, variantlar 80 belgidan oshmasin. Har bir savolda 4 ta variant bo'lsin. "
+        "togri_index 0 dan 3 gacha butun son bo'lsin.\n"
         f"{taqiq_matni}"
     )
 
     data = {
-        "model": "openai/gpt-oss-20b",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.7
+        "model": "llama-3.3-70b-versatile",
+        "messages": [
+            {"role": "system", "content": "Siz faqat to'g'ri JSON qaytaruvchi test tuzuvchi yordamchisiz."},
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.7,
+        "response_format": {"type": "json_object"}
     }
 
     try:
-        response = requests.post(url, headers=headers, json=data, timeout=35)
+        response = requests.post(url, headers=headers, json=data, timeout=40)
         result = response.json()
 
-        if "choices" in result:
-            matn = result["choices"][0]["message"]["content"]
-            
-            # Matn ichidan JSON qismini xatosiz ajratib olish
-            moslik = re.search(r'\{.*\}', matn, re.DOTALL)
-            if not moslik:
-                bot.send_message(user_id, "Savol tuzishda xatolik bo'ldi, tugmani qayta bosing.")
-                return
-                
-            malumot = json.loads(moslik.group(0))
-            savollar = malumot.get("savollar", [])[:10]
+        if response.status_code != 200 or "choices" not in result:
+            bot.send_message(user_id, f"AI API xatosi ({response.status_code}): {result}")
+            return
 
-            if not savollar:
-                bot.send_message(user_id, "Savol tuzishda xatolik bo'ldi, tugmani qayta bosing.")
-                return
+        matn = result["choices"][0]["message"].get("content", "")
+        malumot = json_ajratish(matn)
 
-            faol_testlar[user_id] = {
-                "fan": fan,
-                "jami": len(savollar),
-                "yechilgan": 0,
-                "togri": 0,
-                "poll_javoblar": {}
-            }
+        if not malumot:
+            bot.send_message(user_id, "JSON formatini o'qishda xatolik bo'ldi, tugmani qayta bosing.")
+            return
 
-            for idx, item in enumerate(savollar, start=1):
-                savol_matni = f"{idx}/{len(savollar)}. {item['savol']}"[:295]
-                variantlar = [str(v)[:95] for v in item["variantlar"][:4]]
-                togri_id = int(item["togri_index"])
+        yuboriladigan_savollar = []
+        for item in malumot.get("savollar", []):
+            if not isinstance(item, dict):
+                continue
+            savol_raw = str(item.get("savol", "")).strip()
+            variantlar_raw = item.get("variantlar", [])
+            if not savol_raw or not isinstance(variantlar_raw, list):
+                continue
 
-                berilgan_savollar[user_id][fan].append(item["savol"])
+            variantlar = [str(v).strip()[:95] for v in variantlar_raw if str(v).strip()][:4]
+            if len(variantlar) < 2:
+                continue
 
-                msg = bot.send_poll(
-                    chat_id=user_id,
-                    question=savol_matni,
-                    options=variantlar,
-                    type="quiz",
-                    correct_option_id=togri_id,
-                    is_anonymous=False
-                )
-                faol_testlar[user_id]["poll_javoblar"][msg.poll.id] = togri_id
-        else:
-            bot.send_message(user_id, f"AI xatosi: {result}")
+            try:
+                togri_id = int(item.get("togri_index", 0))
+            except (ValueError, TypeError):
+                togri_id = 0
+
+            if not (0 <= togri_id < len(variantlar)):
+                togri_id = 0
+
+            yuboriladigan_savollar.append({
+                "savol": savol_raw,
+                "variantlar": variantlar,
+                "togri_index": togri_id
+            })
+
+            if len(yuboriladigan_savollar) == 10:
+                break
+
+        if not yuboriladigan_savollar:
+            bot.send_message(user_id, "Yaroqli savollar topilmadi, tugmani qayta bosing.")
+            return
+
+        faol_testlar[user_id] = {
+            "fan": fan,
+            "jami": len(yuboriladigan_savollar),
+            "yechilgan": 0,
+            "togri": 0,
+            "poll_javoblar": {}
+        }
+
+        for idx, item in enumerate(yuboriladigan_savollar, start=1):
+            savol_matni = f"{idx}/{len(yuboriladigan_savollar)}. {item['savol']}"[:295]
+            togri_id = item["togri_index"]
+
+            berilgan_savollar[user_id][fan].append(item["savol"])
+
+            msg = bot.send_poll(
+                chat_id=user_id,
+                question=savol_matni,
+                options=item["variantlar"],
+                type="quiz",
+                correct_option_id=togri_id,
+                is_anonymous=False
+            )
+            faol_testlar[user_id]["poll_javoblar"][msg.poll.id] = togri_id
 
     except Exception as e:
         bot.send_message(user_id, f"Xatolik yuz berdi, qayta urinib ko'ring: {e}")
+
 
 @bot.poll_answer_handler()
 def handle_poll_answer(poll_answer):
@@ -159,6 +223,7 @@ def handle_poll_answer(poll_answer):
             )
             del faol_testlar[user_id]
 
+
 @bot.message_handler(func=lambda message: True)
 def boshqa_xabarlar(message):
     bot.send_message(
@@ -167,16 +232,20 @@ def boshqa_xabarlar(message):
         reply_markup=fanlar_klaviaturasi()
     )
 
+
 app = Flask(__name__)
+
 
 @app.route("/")
 def home():
     return "Bot 24/7 ishlayapti!"
 
+
 def run_web():
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
 
+
 if __name__ == "__main__":
-    threading.Thread(target=run_web).start()
+    threading.Thread(target=run_web, daemon=True).start()
     bot.polling(none_stop=True)
