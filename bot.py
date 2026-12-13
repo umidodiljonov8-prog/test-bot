@@ -118,11 +118,9 @@ def generate_test(message):
     data = {
         "model": model_nomi,
         "messages": [
-            {"role": "system", "content": "Siz faqat to'g'ri JSON qaytaruvchi test tuzuvchi yordamchisiz."},
             {"role": "user", "content": prompt}
         ],
-        "temperature": 0.7,
-        "response_format": {"type": "json_object"}
+        "temperature": 0.7
     }
 
     try:
