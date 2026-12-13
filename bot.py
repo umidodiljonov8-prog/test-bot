@@ -1,4 +1,5 @@
 import os
+import json
 import threading
 import requests
 import telebot
@@ -9,7 +10,9 @@ BOT_TOKEN = "9259867587:AAGs3G85M11IGQD99cuHro66IWrtvhMORNY"
 GROQ_API_KEY = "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"
 
 bot = telebot.TeleBot(BOT_TOKEN)
+
 berilgan_savollar = {}
+faol_testlar = {}  # Foydalanuvchi natijasini hisoblash uchun
 
 FANLAR = [
     "Matematika", "Fizika",
@@ -29,17 +32,17 @@ def fanlar_klaviaturasi():
 def start(message):
     bot.send_message(
         message.chat.id,
-        "Salom! 👋 Quyidagi tugmalardan fanni tanlang (yoki istalgan boshqa fan nomini yozing).\n"
-        "Men sizga har safar takrorlanmaydigan 10 ta yangi test tuzib beraman:",
+        "Salom! 👋 Pastdagi tugmalardan fanni tanlang.\n"
+        "Men sizga 10 ta bosiladigan viktorina (Quiz) savolini yuboraman va oxirida natijangizni hisoblab beraman:",
         reply_markup=fanlar_klaviaturasi()
     )
 
-@bot.message_handler(func=lambda message: True)
+@bot.message_handler(func=lambda message: message.text in FANLAR)
 def generate_test(message):
     user_id = message.chat.id
     fan = message.text.strip()
     
-    bot.send_message(user_id, f"⏳ {fan} fanidan 10 ta yangi test tuzilmoqda, biroz kuting...")
+    bot.send_message(user_id, f"⏳ {fan} fanidan 10 ta viktorina savoli tayyorlanmoqda, biroz kuting...")
 
     if user_id not in berilgan_savollar:
         berilgan_savollar[user_id] = {}
@@ -49,7 +52,7 @@ def generate_test(message):
     oldingi = berilgan_savollar[user_id][fan][-30:]
     taqiq_matni = ""
     if oldingi:
-        taqiq_matni = "Quyidagi oldin berilgan savollarni ASLO takrorlama, mutlaqo yangi savollar tuz:\n" + "\n".join(oldingi)
+        taqiq_matni = "Quyidagi oldin berilgan savollarni ASLO takrorlama:\n" + "\n".join(oldingi)
 
     baza = "https://api." + "groq.com"
     yul = "/openai/v1/" + "chat/completions"
@@ -61,18 +64,18 @@ def generate_test(message):
     }
     
     prompt = (
-        f"{fan} fanidan maktab va abituriyentlar darajasida 10 ta turli xil test savoli tuz. "
-        "Har bir savol 1 dan 10 gacha raqamlansin, 4 ta variant (A, B, C, D) bo'lsin. "
-        "Barcha 10 ta savoldan keyin eng oxirida '✅ To'g'ri javoblar:' sarlavhasi ostida 1-A, 2-C ko'rinishida javoblarni yoz. "
-        f"Faqat o'zbek tilida yoz.\n{taqiq_matni}"
+        f"{fan} fanidan o'zbek tilida 10 ta test savoli tuz. "
+        "Javobni FAQAT quyidagi JSON formatda qaytar, boshqa hech qanday matn yozma:\n"
+        '{"savollar": [{"savol": "Savol matni?", "variantlar": ["A variant", "B variant", "C variant", "D variant"], "togri_index": 0}]}\n'
+        "Qoidalar: savol matni 250 belgidan, har bir variant 90 belgidan oshmasin. togri_index 0, 1, 2 yoki 3 bo'lsin.\n"
+        f"{taqiq_matni}"
     )
 
     data = {
-        "model": "openai/gpt-oss-20b" ,
-        "messages": [
-            {"role": "user", "content": prompt}
-        ],
-        "temperature": 0.8
+        "model": "openai/gpt-oss-20b",
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.7
     }
 
     try:
@@ -80,22 +83,82 @@ def generate_test(message):
         result = response.json()
 
         if "choices" in result:
-            javob = result["choices"][0]["message"]["content"]
-            
-            for qator in javob.split("\n"):
-                if qator.strip()[:2] in ["1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.", "10"]:
-                    berilgan_savollar[user_id][fan].append(qator.strip())
+            matn = result["choices"][0]["message"]["content"]
+            malumot = json.loads(matn)
+            savollar = malumot.get("savollar", [])[:10]
 
-            if len(javob) > 4000:
-                for i in range(0, len(javob), 4000):
-                    bot.send_message(user_id, javob[i:i+4000])
-            else:
-                bot.send_message(user_id, javob)
+            if not savollar:
+                bot.send_message(user_id, "Savol tuzishda xatolik bo'ldi, tugmani qayta bosing.")
+                return
+
+            faol_testlar[user_id] = {
+                "fan": fan,
+                "jami": len(savollar),
+                "yechilgan": 0,
+                "togri": 0,
+                "poll_javoblar": {}
+            }
+
+            for idx, item in enumerate(savollar, start=1):
+                savol_matni = f"{idx}/{len(savollar)}. {item['savol']}"[:295]
+                variantlar = [str(v)[:95] for v in item["variantlar"][:4]]
+                togri_id = int(item["togri_index"])
+
+                berilgan_savollar[user_id][fan].append(item["savol"])
+
+                msg = bot.send_poll(
+                    chat_id=user_id,
+                    question=savol_matni,
+                    options=variantlar,
+                    type="quiz",
+                    correct_option_id=togri_id,
+                    is_anonymous=False
+                )
+                faol_testlar[user_id]["poll_javoblar"][msg.poll.id] = togri_id
         else:
-            bot.send_message(user_id, f"Groq xatosi: {result}")
+            bot.send_message(user_id, f"AI xatosi: {result}")
 
     except Exception as e:
-        bot.send_message(user_id, f"Ulanishda xato: {e}")
+        bot.send_message(user_id, f"Xatolik yuz berdi, qayta urinib ko'ring: {e}")
+
+@bot.poll_answer_handler()
+def handle_poll_answer(poll_answer):
+    user_id = poll_answer.user.id
+    poll_id = poll_answer.poll_id
+    tanlangan = poll_answer.option_ids[0] if poll_answer.option_ids else -1
+
+    if user_id in faol_testlar and poll_id in faol_testlar[user_id]["poll_javoblar"]:
+        togri_id = faol_testlar[user_id]["poll_javoblar"][poll_id]
+        faol_testlar[user_id]["yechilgan"] += 1
+        if tanlangan == togri_id:
+            faol_testlar[user_id]["togri"] += 1
+
+        jami = faol_testlar[user_id]["jami"]
+        yechilgan = faol_testlar[user_id]["yechilgan"]
+        togri = faol_testlar[user_id]["togri"]
+        fan = faol_testlar[user_id]["fan"]
+
+        if yechilgan >= jami:
+            foiz = round((togri / jami) * 100)
+            bot.send_message(
+                user_id,
+                f"🏁 **{fan} fanidan test yakunlandi!**\n\n"
+                f"✅ To'g'ri javoblar: **{togri} ta**\n"
+                f"❌ Xato javoblar: **{jami - togri} ta**\n"
+                f"📊 Natija: **{foiz}%**\n\n"
+                f"Yana test ishlash uchun pastdagi tugmalardan fanni tanlang 👇",
+                parse_mode="Markdown",
+                reply_markup=fanlar_klaviaturasi()
+            )
+            del faol_testlar[user_id]
+
+@bot.message_handler(func=lambda message: True)
+def boshqa_xabarlar(message):
+    bot.send_message(
+        message.chat.id,
+        "Iltimos, test boshlash uchun pastdagi fan tugmalaridan birini bosing 👇",
+        reply_markup=fanlar_klaviaturasi()
+    )
 
 app = Flask(__name__)
 
