@@ -56,6 +56,20 @@ def json_ajratish(matn: str):
     return None
 
 
+def mevcut_model_top(headers: dict) -> str:
+    try:
+        r = requests.get("https://api.groq.com/openai/v1/models", headers=headers, timeout=15)
+        if r.status_code == 200:
+            models = r.json().get("data", [])
+            for m in models:
+                mid = m.get("id", "")
+                if mid and "whisper" not in mid.lower() and "guard" not in mid.lower():
+                    return mid
+    except Exception:
+        pass
+    return "openai/gpt-oss-20b"
+
+
 @bot.message_handler(commands=["start"])
 def start(message):
     bot.send_message(
@@ -99,8 +113,10 @@ def generate_test(message):
         f"{taqiq_matni}"
     )
 
+    model_nomi = "openai/gpt-oss-20b"
+
     data = {
-        "model": "llama-3.3-70b-versatile",
+        "model": model_nomi,
         "messages": [
             {"role": "system", "content": "Siz faqat to'g'ri JSON qaytaruvchi test tuzuvchi yordamchisiz."},
             {"role": "user", "content": prompt}
@@ -112,6 +128,12 @@ def generate_test(message):
     try:
         response = requests.post(url, headers=headers, json=data, timeout=40)
         result = response.json()
+
+        if response.status_code == 404:
+            model_nomi = mevcut_model_top(headers)
+            data["model"] = model_nomi
+            response = requests.post(url, headers=headers, json=data, timeout=40)
+            result = response.json()
 
         if response.status_code != 200 or "choices" not in result:
             bot.send_message(user_id, f"AI API xatosi ({response.status_code}): {result}")
