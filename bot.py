@@ -35,17 +35,11 @@ def json_ajratish(matn: str):
     if not matn:
         return None
 
-    # Avval ```json ... ``` ichini tekshiramiz
     kod_blok = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", matn, re.DOTALL | re.IGNORECASE)
     nomzodlar = []
     if kod_blok:
         nomzodlar.append(kod_blok.group(1))
 
-    # Keyin matndagi barcha {...} qismlarni topamiz
-    for match in re.finditer(r"\{[^{}]*(?:\{[^{}]*\[[^\]]*\][^{}]*\})*[^{}]*\}", matn, re.DOTALL):
-        nomzodlar.append(match.group(0))
-
-    # Oxirgi chora sifatida birinchi '{' dan oxirgi '}' gacha
     boshi = matn.find("{")
     oxiri = matn.rfind("}")
     if boshi != -1 and oxiri != -1 and oxiri > boshi:
@@ -89,7 +83,7 @@ def generate_test(message):
     if oldingi:
         taqiq_matni = "Quyidagi savollarni takrorlama:\n" + "\n".join(oldingi)
 
-    url = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+    url = "https://api.groq.com/openai/v1/chat/completions"
 
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
