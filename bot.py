@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import threading
 import requests
@@ -12,7 +13,7 @@ GROQ_API_KEY = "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"
 bot = telebot.TeleBot(BOT_TOKEN)
 
 berilgan_savollar = {}
-faol_testlar = {}  # Foydalanuvchi natijasini hisoblash uchun
+faol_testlar = {}
 
 FANLAR = [
     "Matematika", "Fizika",
@@ -49,10 +50,10 @@ def generate_test(message):
     if fan not in berilgan_savollar[user_id]:
         berilgan_savollar[user_id][fan] = []
 
-    oldingi = berilgan_savollar[user_id][fan][-30:]
+    oldingi = berilgan_savollar[user_id][fan][-20:]
     taqiq_matni = ""
     if oldingi:
-        taqiq_matni = "Quyidagi oldin berilgan savollarni ASLO takrorlama:\n" + "\n".join(oldingi)
+        taqiq_matni = "Quyidagi savollarni takrorlama:\n" + "\n".join(oldingi)
 
     baza = "https://api." + "groq.com"
     yul = "/openai/v1/" + "chat/completions"
@@ -64,27 +65,33 @@ def generate_test(message):
     }
     
     prompt = (
-        f"{fan} fanidan o'zbek tilida 10 ta test savoli tuz. "
-        "Javobni FAQAT quyidagi JSON formatda qaytar, boshqa hech qanday matn yozma:\n"
-        '{"savollar": [{"savol": "Savol matni?", "variantlar": ["A variant", "B variant", "C variant", "D variant"], "togri_index": 0}]}\n'
-        "Qoidalar: savol matni 250 belgidan, har bir variant 90 belgidan oshmasin. togri_index 0, 1, 2 yoki 3 bo'lsin.\n"
+        f"{fan} fanidan o'zbek tilida 10 ta qisqa va aniq test savoli tuz. "
+        "Javobni FAQAT quyidagi JSON ko'rinishida yoz (boshqa izoh yozma):\n"
+        '{"savollar": [{"savol": "Savol?", "variantlar": ["A", "B", "C", "D"], "togri_index": 0}]}\n'
+        "Savol 200 belgidan, variantlar 80 belgidan oshmasin. togri_index 0 dan 3 gacha son bo'lsin.\n"
         f"{taqiq_matni}"
     )
 
     data = {
         "model": "openai/gpt-oss-20b",
         "messages": [{"role": "user", "content": prompt}],
-        "response_format": {"type": "json_object"},
         "temperature": 0.7
     }
 
     try:
-        response = requests.post(url, headers=headers, json=data, timeout=30)
+        response = requests.post(url, headers=headers, json=data, timeout=35)
         result = response.json()
 
         if "choices" in result:
             matn = result["choices"][0]["message"]["content"]
-            malumot = json.loads(matn)
+            
+            # Matn ichidan JSON qismini xatosiz ajratib olish
+            moslik = re.search(r'\{.*\}', matn, re.DOTALL)
+            if not moslik:
+                bot.send_message(user_id, "Savol tuzishda xatolik bo'ldi, tugmani qayta bosing.")
+                return
+                
+            malumot = json.loads(moslik.group(0))
             savollar = malumot.get("savollar", [])[:10]
 
             if not savollar:
